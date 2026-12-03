@@ -1,6 +1,5 @@
 package com.projekfajar.terjual.repository;
 
-import java.math.BigDecimal;
 import com.projekfajar.terjual.model.ProdukTerjual;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -27,22 +26,13 @@ public interface ProdukTerjualRepository extends JpaRepository<ProdukTerjual, Lo
     @Query("SELECT COUNT(pt) FROM ProdukTerjual pt WHERE pt.tanggalBeli BETWEEN :startDate AND :endDate AND pt.isSuccess = true")
     Long countSuccessByTanggalBeliBetween(LocalDateTime startDate, LocalDateTime endDate);
     
-    @Query("SELECT SUM(pt.total) FROM ProdukTerjual pt "
-            + "WHERE pt.tanggalBeli BETWEEN :startDate AND :endDate "
-            + "AND pt.isSuccess = true "
-            + "AND pt.pesanan.status NOT IN (com.projekfajar.pesanan.model.OrderStatus.PENDING, "
-            + "com.projekfajar.pesanan.model.OrderStatus.DIBATALKAN, "
-            + "com.projekfajar.pesanan.model.OrderStatus.DIKEMBALIKAN)")
-    BigDecimal getTotalPenjualanByPeriod(LocalDateTime startDate, LocalDateTime endDate);
-    
-    @Query("SELECT SUM(pt.total) FROM ProdukTerjual pt "
-            + "WHERE pt.tanggalBeli BETWEEN :startDate AND :endDate "
-            + "AND pt.isSuccess = true "
-            + "AND pt.pesanan.status NOT IN (com.projekfajar.pesanan.model.OrderStatus.PENDING, "
-            + "com.projekfajar.pesanan.model.OrderStatus.DIBATALKAN, "
-            + "com.projekfajar.pesanan.model.OrderStatus.DIKEMBALIKAN)")
-    BigDecimal getTotalPenjualanSuccessByPeriod(LocalDateTime startDate, LocalDateTime endDate);
-    
+    /*
+     * Nilai penjualan (Rp) sengaja tidak dihitung dari tabel ini. Barisnya
+     * dicatat per item pada saat lunas dan nilainya subtotal sebelum diskon,
+     * sehingga dulu grafik Beranda berbeda dari halaman Laporan. Semua angka
+     * penjualan diambil dari PesananRepository.sumPenjualanBersihByPeriod.
+     */
+
     @Query("SELECT COALESCE(SUM(pt.qty), 0) FROM ProdukTerjual pt "
             + "WHERE pt.produk.id = :produkId AND pt.isSuccess = true "
             + "AND pt.pesanan.status NOT IN (com.projekfajar.pesanan.model.OrderStatus.PENDING, "
@@ -61,16 +51,7 @@ public interface ProdukTerjualRepository extends JpaRepository<ProdukTerjual, Lo
             + "com.projekfajar.pesanan.model.OrderStatus.DIKEMBALIKAN) "
             + "GROUP BY pt.produk.id")
     List<Object[]> sumQtyGroupByProduk();
-    
-    // Count distinct products sold in period
-    @Query("SELECT COUNT(DISTINCT pt.produk.id) FROM ProdukTerjual pt "
-            + "WHERE pt.tanggalBeli BETWEEN :startDate AND :endDate "
-            + "AND pt.isSuccess = true "
-            + "AND pt.pesanan.status NOT IN (com.projekfajar.pesanan.model.OrderStatus.PENDING, "
-            + "com.projekfajar.pesanan.model.OrderStatus.DIBATALKAN, "
-            + "com.projekfajar.pesanan.model.OrderStatus.DIKEMBALIKAN)")
-    Long countDistinctProdukByPeriod(LocalDateTime startDate, LocalDateTime endDate);
-    
+
     // Count distinct orders (pesanan) in period
     @Query("SELECT COUNT(DISTINCT pt.pesanan.id) FROM ProdukTerjual pt WHERE pt.tanggalBeli BETWEEN :startDate AND :endDate")
     Long countDistinctPesananByPeriod(LocalDateTime startDate, LocalDateTime endDate);

@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -39,7 +40,6 @@ import com.projekfajar.statistik.dto.TotalPesananResponse;
 import com.projekfajar.statistik.dto.TotalProdukTerjualResponse;
 import com.projekfajar.pesanan.repository.PesananItemRepository;
 import com.projekfajar.pesanan.repository.PesananRepository;
-import com.projekfajar.terjual.repository.ProdukTerjualRepository;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -49,180 +49,135 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class StatistikService {
 
-    private final ProdukTerjualRepository produkTerjualRepository;
+    private static final Locale INDONESIA = Locale.of("id", "ID");
+
     private final PesananItemRepository pesananItemRepository;
     private final PesananRepository pesananRepository;
 
+    /** Diganti di tes agar "bulan ini" bisa ditentukan. */
+    Clock clock = Clock.systemDefaultZone();
+
+    /*
+     * Semua angka di service ini — kartu "bulan ini", grafik 12 bulan Beranda,
+     * grafik bulanan/tahunan Laporan, dan ekspor Excel — dibaca lewat empat
+     * helper per bulan di bawah. Definisi penjualan ada di PesananRepository
+     * (STATUS_TERBAYAR dan PENJUALAN_BERSIH), dan setiap bulan selalu memakai
+     * rentang yang sama, jadi periode yang sama tidak bisa menghasilkan angka
+     * berbeda di halaman yang berbeda.
+     */
+
+    /** Penjualan bersih barang (Rp): subtotal - diskon, tanpa ongkir, pesanan terbayar. */
+    private BigDecimal penjualanBersih(YearMonth bulan) {
+        BigDecimal nilai = pesananRepository.sumPenjualanBersihByPeriod(awalBulan(bulan), awalBulanBerikutnya(bulan));
+        return nilai != null ? nilai : BigDecimal.ZERO;
+    }
+
+    private long pesananTerbayar(YearMonth bulan) {
+        return nol(pesananRepository.countTerbayarByPeriod(awalBulan(bulan), awalBulanBerikutnya(bulan)));
+    }
+
+    /** Jumlah unit (quantity) barang terjual. */
+    private long unitTerjual(YearMonth bulan) {
+        return nol(pesananItemRepository.sumQuantityTerbayarByPeriod(awalBulan(bulan), awalBulanBerikutnya(bulan)));
+    }
+
+    /** Jumlah jenis produk berbeda yang terjual — dipakai grafik Beranda. */
+    private long jenisProdukTerjual(YearMonth bulan) {
+        return nol(pesananItemRepository.countDistinctProdukTerbayarByPeriod(
+                awalBulan(bulan), awalBulanBerikutnya(bulan)));
+    }
+
+    private static LocalDateTime awalBulan(YearMonth bulan) {
+        return bulan.atDay(1).atStartOfDay();
+    }
+
+    /** Batas atas eksklusif, jadi pesanan pukul 23:59:59,5 di hari terakhir tetap terhitung. */
+    private static LocalDateTime awalBulanBerikutnya(YearMonth bulan) {
+        return bulan.plusMonths(1).atDay(1).atStartOfDay();
+    }
+
+    private static long nol(Long nilai) {
+        return nilai != null ? nilai : 0L;
+    }
+
+    private YearMonth bulanIni() {
+        return YearMonth.now(clock);
+    }
+
+    private static String namaBulan(YearMonth bulan) {
+        return bulan.getMonth().getDisplayName(TextStyle.FULL, INDONESIA);
+    }
+
     @Transactional(readOnly = true)
     public StatistikPenjualanResponse getStatistikBulanIni() {
-        log.info("Getting sales statistics for current month");
-
-        // Get current month start and end
-        LocalDateTime now = LocalDateTime.now();
-        YearMonth currentMonth = YearMonth.from(now);
-        LocalDateTime startOfMonth = currentMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfMonth = currentMonth.atEndOfMonth().atTime(23, 59, 59);
-
-        // Get previous month start and end
-        YearMonth previousMonth = currentMonth.minusMonths(1);
-        LocalDateTime startOfPrevMonth = previousMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfPrevMonth = previousMonth.atEndOfMonth().atTime(23, 59, 59);
-
-        // Get current month data (sum of total_harga from pesanan - ALL status)
-        BigDecimal totalPenjualan = pesananRepository.sumTotalHargaByPeriodAllStatus(startOfMonth, endOfMonth);
-
-        // Get previous month data
-        BigDecimal totalPenjualanBulanLalu = pesananRepository.sumTotalHargaByPeriodAllStatus(startOfPrevMonth,
-                endOfPrevMonth);
-
-        // Handle null cases
-        if (totalPenjualan == null)
-            totalPenjualan = BigDecimal.ZERO;
-        if (totalPenjualanBulanLalu == null)
-            totalPenjualanBulanLalu = BigDecimal.ZERO;
-
-        // Calculate percentage changes
+        YearMonth bulan = bulanIni();
+        BigDecimal totalPenjualan = penjualanBersih(bulan);
+        BigDecimal totalPenjualanBulanLalu = penjualanBersih(bulan.minusMonths(1));
         Double persenPenjualan = calculatePercentageChange(totalPenjualanBulanLalu, totalPenjualan);
 
-        log.info("Statistics for month {}/{}: total sales: {} ({}%)",
-                currentMonth.getMonthValue(), currentMonth.getYear(),
-                totalPenjualan, persenPenjualan);
+        log.info("Penjualan bersih {}: {} ({}%)", bulan, totalPenjualan, persenPenjualan);
 
         return StatistikPenjualanResponse.builder()
                 .totalPenjualan(totalPenjualan)
-                .bulan(currentMonth.getMonthValue())
-                .tahun(currentMonth.getYear())
+                .bulan(bulan.getMonthValue())
+                .tahun(bulan.getYear())
                 .persenPenjualan(persenPenjualan)
                 .build();
     }
 
     @Transactional(readOnly = true)
     public TotalProdukTerjualResponse getTotalProdukTerjual() {
-        log.info("Getting total products sold (sum of quantity) for current month");
+        YearMonth bulan = bulanIni();
+        long totalUnit = unitTerjual(bulan);
+        long totalUnitBulanLalu = unitTerjual(bulan.minusMonths(1));
+        Double persenProduk = calculatePercentageChange(totalUnitBulanLalu, totalUnit);
 
-        // Get current month start and end
-        LocalDateTime now = LocalDateTime.now();
-        YearMonth currentMonth = YearMonth.from(now);
-        LocalDateTime startOfMonth = currentMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfMonth = currentMonth.atEndOfMonth().atTime(23, 59, 59);
+        log.info("Unit terjual {}: {} ({}%)", bulan, totalUnit, persenProduk);
 
-        // Get previous month start and end
-        YearMonth previousMonth = currentMonth.minusMonths(1);
-        LocalDateTime startOfPrevMonth = previousMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfPrevMonth = previousMonth.atEndOfMonth().atTime(23, 59, 59);
-
-        // Get current month data (sum of quantity from pesanan_item)
-        Long totalJenisProduk = pesananItemRepository.sumQuantityByPeriodAllStatus(startOfMonth, endOfMonth);
-        log.info("Total products sold with SELESAI status: {}", totalJenisProduk);
-
-        // Get previous month data
-        Long totalJenisProdukBulanLalu = pesananItemRepository.sumQuantityByPeriodAllStatus(startOfPrevMonth,
-                endOfPrevMonth);
-
-        // Handle null cases (should not happen with COALESCE but keep for safety)
-        if (totalJenisProduk == null)
-            totalJenisProduk = 0L;
-        if (totalJenisProdukBulanLalu == null)
-            totalJenisProdukBulanLalu = 0L;
-
-        // Calculate percentage changes
-        Double persenProduk = calculatePercentageChange(totalJenisProdukBulanLalu, totalJenisProduk);
-
-        log.info("Total products sold (quantity sum) for month {}/{}: {} ({}%)",
-                currentMonth.getMonthValue(), currentMonth.getYear(),
-                totalJenisProduk, persenProduk);
-
+        // Nama field totalJenisProduk dipertahankan demi frontend; isinya jumlah unit.
         return TotalProdukTerjualResponse.builder()
-                .totalJenisProduk(totalJenisProduk)
-                .bulan(currentMonth.getMonthValue())
-                .tahun(currentMonth.getYear())
+                .totalJenisProduk(totalUnit)
+                .bulan(bulan.getMonthValue())
+                .tahun(bulan.getYear())
                 .persenProduk(persenProduk)
                 .build();
     }
 
     @Transactional(readOnly = true)
     public TotalPesananResponse getTotalPesanan() {
-        log.info("Getting total orders for current month");
-
-        // Get current month start and end
-        LocalDateTime now = LocalDateTime.now();
-        YearMonth currentMonth = YearMonth.from(now);
-        LocalDateTime startOfMonth = currentMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfMonth = currentMonth.atEndOfMonth().atTime(23, 59, 59);
-
-        // Get previous month start and end
-        YearMonth previousMonth = currentMonth.minusMonths(1);
-        LocalDateTime startOfPrevMonth = previousMonth.atDay(1).atStartOfDay();
-        LocalDateTime endOfPrevMonth = previousMonth.atEndOfMonth().atTime(23, 59, 59);
-
-        // Get current month data (count from pesanan table)
-        Long totalPesanan = pesananRepository.countByCreatedAtBetween(startOfMonth, endOfMonth);
-
-        // Get previous month data
-        Long totalPesananBulanLalu = pesananRepository.countByCreatedAtBetween(startOfPrevMonth,
-                endOfPrevMonth);
-
-        // Handle null cases
-        if (totalPesanan == null)
-            totalPesanan = 0L;
-        if (totalPesananBulanLalu == null)
-            totalPesananBulanLalu = 0L;
-
-        // Calculate percentage changes
+        YearMonth bulan = bulanIni();
+        long totalPesanan = pesananTerbayar(bulan);
+        long totalPesananBulanLalu = pesananTerbayar(bulan.minusMonths(1));
         Double persenPesanan = calculatePercentageChange(totalPesananBulanLalu, totalPesanan);
 
-        log.info("Total orders for month {}/{}: {} ({}%)",
-                currentMonth.getMonthValue(), currentMonth.getYear(),
-                totalPesanan, persenPesanan);
+        log.info("Pesanan terbayar {}: {} ({}%)", bulan, totalPesanan, persenPesanan);
 
         return TotalPesananResponse.builder()
                 .totalPesanan(totalPesanan)
-                .bulan(currentMonth.getMonthValue())
-                .tahun(currentMonth.getYear())
+                .bulan(bulan.getMonthValue())
+                .tahun(bulan.getYear())
                 .persenPesanan(persenPesanan)
                 .build();
     }
 
     @Transactional(readOnly = true)
     public List<GrafikPenjualan12BulanResponse> getGrafik12BulanTerakhir() {
-        log.info("Getting sales chart for last 12 months");
-
         List<GrafikPenjualan12BulanResponse> grafikList = new ArrayList<>();
-        LocalDateTime now = LocalDateTime.now();
+        YearMonth sekarang = bulanIni();
 
-        // Loop dari 11 bulan lalu sampai bulan ini (total 12 bulan)
+        // Dari 11 bulan lalu sampai bulan ini (total 12 bulan)
         for (int i = 11; i >= 0; i--) {
-            YearMonth yearMonth = YearMonth.from(now).minusMonths(i);
-            LocalDateTime startOfMonth = yearMonth.atDay(1).atStartOfDay();
-            LocalDateTime endOfMonth = yearMonth.atEndOfMonth().atTime(23, 59, 59);
-
-            // Get total produk terjual (distinct produk)
-            Long totalProdukTerjual = produkTerjualRepository.countDistinctProdukByPeriod(startOfMonth, endOfMonth);
-
-            // Get total penjualan (Rp)
-            BigDecimal totalPenjualan = produkTerjualRepository.getTotalPenjualanByPeriod(startOfMonth, endOfMonth);
-
-            // Handle null
-            if (totalProdukTerjual == null)
-                totalProdukTerjual = 0L;
-            if (totalPenjualan == null)
-                totalPenjualan = BigDecimal.ZERO;
-
-            // Get month name in Indonesian
-            String namaBulan = yearMonth.getMonth().getDisplayName(TextStyle.FULL, new Locale("id", "ID"));
-
-            GrafikPenjualan12BulanResponse grafik = GrafikPenjualan12BulanResponse.builder()
-                    .bulan(yearMonth.getMonthValue())
-                    .tahun(yearMonth.getYear())
-                    .namaBulan(namaBulan)
-                    .totalProdukTerjual(totalProdukTerjual)
-                    .totalPenjualan(totalPenjualan)
-                    .build();
-
-            grafikList.add(grafik);
+            YearMonth bulan = sekarang.minusMonths(i);
+            grafikList.add(GrafikPenjualan12BulanResponse.builder()
+                    .bulan(bulan.getMonthValue())
+                    .tahun(bulan.getYear())
+                    .namaBulan(namaBulan(bulan))
+                    .totalProdukTerjual(jenisProdukTerjual(bulan))
+                    .totalPenjualan(penjualanBersih(bulan))
+                    .build());
         }
 
-        log.info("Generated chart data for last 12 months: {} entries", grafikList.size());
+        log.info("Grafik 12 bulan terakhir sampai {}: {} baris", sekarang, grafikList.size());
         return grafikList;
     }
 
@@ -253,111 +208,40 @@ public class StatistikService {
 
     @Transactional(readOnly = true)
     public List<GrafikPenjualanBulananResponse> getGrafikPenjualanBulanan(Integer tahun) {
-        log.info("Getting monthly sales chart for year: {}", tahun);
-
-        List<GrafikPenjualanBulananResponse> grafikList = new ArrayList<>();
-
-        // If tahun is null, use current year
-        if (tahun == null) {
-            tahun = LocalDateTime.now().getYear();
-        }
-
-        // Loop through all 12 months
-        for (int bulan = 1; bulan <= 12; bulan++) {
-            YearMonth yearMonth = YearMonth.of(tahun, bulan);
-            LocalDateTime startOfMonth = yearMonth.atDay(1).atStartOfDay();
-            LocalDateTime endOfMonth = yearMonth.atEndOfMonth().atTime(23, 59, 59);
-
-            // Get total pesanan from pesanan table (count rows by created_at)
-            Long totalPesanan = pesananRepository.countByCreatedAtBetween(startOfMonth, endOfMonth);
-
-            // Get total produk terjual from pesanan_item table (sum of quantity)
-            Long totalProdukTerjual = pesananItemRepository.sumQuantityByPeriodAllStatus(startOfMonth, endOfMonth);
-
-            // Get total penjualan (sum of total_harga from pesanan - ALL status)
-            BigDecimal totalPenjualan = pesananRepository.sumTotalHargaByPeriodAllStatus(startOfMonth, endOfMonth);
-
-            // Handle null
-            if (totalPesanan == null)
-                totalPesanan = 0L;
-            if (totalProdukTerjual == null)
-                totalProdukTerjual = 0L;
-            if (totalPenjualan == null)
-                totalPenjualan = BigDecimal.ZERO;
-
-            // Get month name in Indonesian
-            String namaBulan = yearMonth.getMonth().getDisplayName(TextStyle.FULL, new Locale("id", "ID"));
-
-            GrafikPenjualanBulananResponse grafik = GrafikPenjualanBulananResponse.builder()
-                    .bulan(bulan)
-                    .tahun(tahun)
-                    .namaBulan(namaBulan)
-                    .totalPesanan(totalPesanan)
-                    .totalProdukTerjual(totalProdukTerjual)
-                    .totalPenjualan(totalPenjualan)
-                    .build();
-
-            grafikList.add(grafik);
-        }
-
-        log.info("Generated chart data for {} months", grafikList.size());
-        return grafikList;
+        return rekapPerBulan(tahunAtauSekarang(tahun));
     }
 
+    /** Sama persis dengan grafik bulanan; dipertahankan karena endpoint dan ekspor Excel memakainya. */
     @Transactional(readOnly = true)
     public List<GrafikPenjualanBulananResponse> getGrafikPenjualanTahunan(Integer tahun) {
-        log.info("Getting yearly sales chart for year: {}", tahun);
+        return rekapPerBulan(tahunAtauSekarang(tahun));
+    }
 
+    private int tahunAtauSekarang(Integer tahun) {
+        return tahun != null ? tahun : bulanIni().getYear();
+    }
+
+    private List<GrafikPenjualanBulananResponse> rekapPerBulan(int tahun) {
         List<GrafikPenjualanBulananResponse> grafikList = new ArrayList<>();
 
-        // If tahun is null, use current year (e.g., 2025)
-        if (tahun == null) {
-            tahun = LocalDateTime.now().getYear();
-        }
-
-        // Loop through all 12 months of the specified year
-        for (int bulan = 1; bulan <= 12; bulan++) {
-            YearMonth yearMonth = YearMonth.of(tahun, bulan);
-            LocalDateTime startOfMonth = yearMonth.atDay(1).atStartOfDay();
-            LocalDateTime endOfMonth = yearMonth.atEndOfMonth().atTime(23, 59, 59);
-
-            // Get total pesanan from pesanan table (count rows by created_at)
-            Long totalPesanan = pesananRepository.countByCreatedAtBetween(startOfMonth, endOfMonth);
-
-            // Get total produk terjual from pesanan_item table (sum of quantity)
-            Long totalProdukTerjual = pesananItemRepository.sumQuantityByPeriodAllStatus(startOfMonth, endOfMonth);
-
-            // Get total penjualan (sum of total_harga from pesanan - ALL status)
-            BigDecimal totalPenjualan = pesananRepository.sumTotalHargaByPeriodAllStatus(startOfMonth, endOfMonth);
-
-            // Handle null
-            if (totalPesanan == null)
-                totalPesanan = 0L;
-            if (totalProdukTerjual == null)
-                totalProdukTerjual = 0L;
-            if (totalPenjualan == null)
-                totalPenjualan = BigDecimal.ZERO;
-
-            // Get month name in Indonesian
-            String namaBulan = yearMonth.getMonth().getDisplayName(TextStyle.FULL, new Locale("id", "ID"));
-
-            GrafikPenjualanBulananResponse grafik = GrafikPenjualanBulananResponse.builder()
-                    .bulan(bulan)
+        for (int nomorBulan = 1; nomorBulan <= 12; nomorBulan++) {
+            YearMonth bulan = YearMonth.of(tahun, nomorBulan);
+            grafikList.add(GrafikPenjualanBulananResponse.builder()
+                    .bulan(nomorBulan)
                     .tahun(tahun)
-                    .namaBulan(namaBulan)
-                    .totalPesanan(totalPesanan)
-                    .totalProdukTerjual(totalProdukTerjual)
-                    .totalPenjualan(totalPenjualan)
-                    .build();
-
-            grafikList.add(grafik);
+                    .namaBulan(namaBulan(bulan))
+                    .totalPesanan(pesananTerbayar(bulan))
+                    .totalProdukTerjual(unitTerjual(bulan))
+                    .totalPenjualan(penjualanBersih(bulan))
+                    .build());
         }
 
-        log.info("Generated yearly chart data for {}: {} entries", tahun, grafikList.size());
+        log.info("Rekap penjualan per bulan tahun {}: {} baris", tahun, grafikList.size());
         return grafikList;
     }
 
     public byte[] exportGrafikTahunanToExcel(Integer tahun) throws IOException {
+        tahun = tahunAtauSekarang(tahun);
         log.info("Exporting yearly sales chart to Excel for year: {}", tahun);
 
         // Get data
@@ -451,13 +335,16 @@ public class StatistikService {
         titleCell.setCellStyle(titleStyle);
         sheet.addMergedRegion(new CellRangeAddress(0, 0, 0, 4));
 
-        // Empty row
-        sheet.createRow(1);
+        // Keterangan definisi, supaya angka di file ini tidak dibaca sebagai kas diterima
+        Row noteRow = sheet.createRow(1);
+        noteRow.createCell(0).setCellValue("Penjualan bersih = subtotal barang dikurangi diskon voucher, "
+                + "tanpa ongkir; hanya pesanan terbayar (Dikemas, Dikirim, Selesai), menurut tanggal pesanan.");
+        sheet.addMergedRegion(new CellRangeAddress(1, 1, 0, 4));
 
         // Header Row
         Row headerRow = sheet.createRow(2);
         headerRow.setHeightInPoints(30);
-        String[] headers = { "No", "Bulan", "Nama Bulan", "Total Pesanan", "Total Penjualan (Rp)" };
+        String[] headers = { "No", "Bulan", "Nama Bulan", "Total Pesanan", "Penjualan Bersih (Rp)" };
         for (int i = 0; i < headers.length; i++) {
             Cell cell = headerRow.createCell(i);
             cell.setCellValue(headers[i]);

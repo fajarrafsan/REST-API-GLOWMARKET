@@ -501,6 +501,13 @@ oleh `ChatBotService`.
 
 ### Statistik — `/api/statistik` (ADMIN)
 
+Semua angka penjualan di bawah (Beranda admin, halaman Laporan, ekspor Excel,
+laporan harian) memakai satu definisi, `PesananRepository.sumPenjualanBersihByPeriod`:
+**penjualan bersih barang** = subtotal barang − diskon voucher, **tanpa ongkir**
+(= akun 4-100 − 4-300 di jurnal), hanya pesanan terbayar (DIKEMAS, DIKIRIM,
+SELESAI), menurut tanggal pesanan dengan rentang bulan `[awal bulan, awal bulan
+berikutnya)`. Tabel `produk_terjual` tidak dipakai untuk nilai rupiah.
+
 | Method | Path | Fungsi |
 |---|---|---|
 | GET | `/api/statistik/penjualan/bulan-ini` | Penjualan bulan berjalan |
